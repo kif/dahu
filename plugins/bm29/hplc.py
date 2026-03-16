@@ -10,9 +10,9 @@ __authors__ = ["Jérôme Kieffer"]
 __contact__ = "Jerome.Kieffer@ESRF.eu"
 __license__ = "MIT"
 __copyright__ = "European Synchrotron Radiation Facility, Grenoble, France"
-__date__ = "17/06/2025"
+__date__ = "09/03/2026"
 __status__ = "development"
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 import time
 import os
@@ -22,33 +22,63 @@ from math import log, pi
 import posixpath
 import copy
 import zipfile
-from collections import namedtuple
 from urllib3.util import parse_url
 from dahu.plugin import Plugin
 # from dahu.utils import fully_qualified_name
 import logging
-logger = logging.getLogger("bm29.hplc")
 import numpy
 import h5py
-import pyFAI, pyFAI.integrator.azimuthal, pyFAI.units
+import pyFAI
+import pyFAI.integrator.azimuthal
+import pyFAI.units
 from pyFAI.method_registry import IntegrationMethod
-import freesas, freesas.cormap, freesas.invariants
+import freesas
+import freesas.cormap
+import freesas.invariants
 from freesas.autorg import auto_gpa, autoRg, auto_guinier
 from freesas.bift import BIFT
 from freesas.app.extract_ascii import write_ascii
+from freesas.containers import UVJuice
 from scipy.optimize import minimize
 import scipy.signal
 import scipy.ndimage
 import sklearn
 from sklearn.decomposition import NMF
-from .common import Sample, Ispyb, get_equivalent_frames, cmp_float, get_integrator, KeyCache, \
-                    polarization_factor, method, Nexus, get_isotime, SAXS_STYLE, NORMAL_STYLE, \
+from .common import Ispyb, SAXS_STYLE, NORMAL_STYLE, \
                     Sample, create_nexus_sample
+from .nexus import Nexus, get_isotime
 from .ispyb import IspybConnector
 from .icat import send_icat
+from typing import NamedTuple
+import matplotlib.pyplot
+from freesas.plot import hplc_plot
+logger = logging.getLogger("bm29.hplc")
+matplotlib.use("Agg")
 
 
-NexusJuice = namedtuple("NexusJuice", "filename h5path npt unit idx Isum q I sigma poni mask energy polarization method sample timestamps")
+
+class NexusJuice(NamedTuple):
+    """All information of an integration file"""
+    filename: str
+    h5path: str
+    npt:int
+    unit: pyFAI.units.Unit
+    idx: numpy.ndarray
+    Isum: numpy.ndarray
+    q: numpy.ndarray
+    I: numpy.ndarray  #noqa
+    sigma: numpy.ndarray
+    poni: str
+    mask: numpy.ndarray
+    energy: float
+    polarization: float
+    method: tuple
+    sample: Sample
+    timestamps: numpy.ndarray
+    diode: numpy.ndarray|None = None
+
+# NexusJuice = namedtuple("NexusJuice", "filename h5path npt unit idx Isum q I sigma poni mask energy polarization method sample timestamps")
+
 
 
 def smooth_chromatogram(signal, window):
@@ -107,7 +137,7 @@ def search_peaks(signal, wmin=10, scale=0.9):
     return scipy.ndimage.label(res)
 
 
-def build_background(I, std=None, keep=0.3):
+def build_background(intensity, std=None, keep=0.3):
     """
     Build a background from a SVD and search for the frames looking most like the background.
 
@@ -115,18 +145,18 @@ def build_background(I, std=None, keep=0.3):
     2. measure the distance (cormap) of every single frame to the fundamental of the SVD
     3. average frames that looks most like the coarse approximation (with deviation)
 
-    :param I: 2D array of shape (nframes, nbins)
-    :param std: same as I but with the standard deviation.
+    :param intensity: 2D array of shape (nframes, nbins)
+    :param std: same as intensity but with the standard deviation.
     :param keep: fraction of frames to consider for background (<1!), 30% looks like a good guess
     :return: (bg_avg, bg_std, indexes), each 1d of size nbins. + the index of the frames to keep
     """
-    U, S, V = numpy.linalg.svd(I.T, full_matrices=False)
+    U, S, V = numpy.linalg.svd(intensity.T, full_matrices=False)
     bg1 = numpy.median(V[0]) * S[0] * U[:, 0]
-    Pscore = [freesas.cormap.measure_longest(numpy.ascontiguousarray(bg1 - i, dtype=numpy.float64)) for i in I]
+    Pscore = [freesas.cormap.measure_longest(numpy.ascontiguousarray(bg1 - i, dtype=numpy.float64)) for i in intensity]
     orderd = numpy.argsort(Pscore)
-    nkeep = int(math.ceil(keep * I.shape[0]))
+    nkeep = int(math.ceil(keep * intensity.shape[0]))
     to_keep = numpy.sort(orderd[:nkeep])
-    bg_avg = I[to_keep].mean(axis=0)
+    bg_avg = intensity[to_keep].mean(axis=0)
     if std is not None:
         bg_std = numpy.sqrt(((std[to_keep]) ** 2).sum(axis=0)) / len(to_keep)
     else:
@@ -134,12 +164,12 @@ def build_background(I, std=None, keep=0.3):
     return bg_avg, bg_std, to_keep
 
 
-def save_zip(filename, config, I, sigma):
-    """Save a stack of I into a zipfile with each frames in a dat-file.
+def save_zip(filename, config, intensity, sigma):
+    """Save a stack of intensity into a zipfile with each frames in a dat-file.
 
     :param filename: name of the zip-file
     :param confif: this is some NexusJuice namedtuple. we use only q and the sample description.
-    :param I: 2D array with the intensity of the stack of curves
+    :param intensity: 2D array with the intensity of the stack of curves
     :param sigma: 2D array with the uncertainties of the stack of frames
     :return: nothing
     """
@@ -160,7 +190,7 @@ def save_zip(filename, config, I, sigma):
         if sample.concentration:
             common["concentration"] = sample.concentration
     res = []
-    for i, s in zip(I, sigma):
+    for i, s in zip(intensity, sigma):
         r = copy.copy(common)
         r["I"] = i
         r["std"] = s
@@ -183,13 +213,15 @@ class HPLC(Plugin):
         "measurement_id": -1,
         "collection_id": -1
        },
-       "nmf_components": 5,
+      "nmf_components": 5,
+      "diode_medfilt": 0,
+      "uv_datafile": "path to UV .dat file in some gallery",
       "wait_for": [jobid_img001, jobid_img002],
       "plugin_name": "bm29.hplc"
     }
     """
     NMF_COMP = 5
-    "Default number of Non-negative matrix factorisation components. Correspond to the number of spieces"
+    "Default number of Non-negative matrix factorization components. Correspond to the number of spices"
 
     def __init__(self):
         Plugin.__init__(self)
@@ -197,6 +229,7 @@ class HPLC(Plugin):
         self.nxs = None
         self.output_file = None
         self.juices = []
+        self.uv_data = None
         self.nmf_components = self.NMF_COMP
         self.to_pyarch = {}
         self.ispyb = None
@@ -231,6 +264,14 @@ class HPLC(Plugin):
             self.log_warning("No output file provided, using " + self.output_file)
         self.nmf_components = int(self.input.get("nmf_components", self.NMF_COMP))
 
+        uv_datafile = self.input.get("uv_datafile")
+        if uv_datafile and os.path.exists(uv_datafile):
+            try:
+                self.uv_data = UVJuice.from_file(uv_datafile)
+            except Exception as err:
+                self.uv_data = None
+                self.log_warning(f"Unable to parse {uv_datafile}; {err.__class__.__name__}: {err}")
+
         #Manage gallery here
         dirname = os.path.dirname(self.output_file)
         gallery = os.path.join(dirname, "gallery")
@@ -249,6 +290,7 @@ class HPLC(Plugin):
         self.to_pyarch["chunk_size"] = self.juices[0].Isum.size
         self.to_pyarch["id"] = os.path.commonprefix(self.input_files)
         self.to_pyarch["sample_name"] = self.juices[0].sample.name
+        self.build_plot()
         if not self.input.get("no_ispyb"):
             self.send_to_ispyb()
         # self.output["icat"] =
@@ -295,13 +337,11 @@ class HPLC(Plugin):
         # Sample: outsourced !
         create_nexus_sample(nxs, entry_grp, self.juices[0].sample)
 
-    # Process 1: Chromatogram
-        chroma_grp = nxs.new_class(entry_grp, "1_chromatogram", "NXprocess")
-        chroma_grp["sequence_index"] = self.sequence_index()
+
         nframes = max(i.idx.max() for i in self.juices) + 1
         nbin = q.size
 
-        I = numpy.zeros((nframes, nbin), dtype=numpy.float32)
+        I = numpy.zeros((nframes, nbin), dtype=numpy.float32)  #noqa
         sigma = numpy.zeros((nframes, nbin), dtype=numpy.float32)
         Isum = numpy.zeros(nframes)
 
@@ -312,19 +352,62 @@ class HPLC(Plugin):
         Isum[idx] = numpy.concatenate([i.Isum for i in self.juices])
         sigma[idx] = numpy.vstack([i.sigma for i in self.juices])
 
-        hplc_data = nxs.new_class(chroma_grp, "hplc", "NXdata")
-        hplc_data.attrs["title"] = "Chromatogram"
+
+    # Process 0.5: preprocessing
+        medfilt_order = self.input.get("diode_medfilt", 0)
+        if medfilt_order >= 2:
+            preproc_grp = nxs.new_class(entry_grp, "0_pre-process", "NXprocess")
+            preproc_grp["sequence_index"] = self.sequence_index()
+            preproc_grp["filter_used"] = "scipy.ndimage.median_filter"
+            preproc_grp["filter_size"] = medfilt_order
+            diode_raw = numpy.concatenate([i.diode for i in self.juices])
+            # diode_smooth = scipy.signal.medfilt(diode_raw, medfilt_order)
+            diode_smooth = scipy.ndimage.median_filter(diode_raw, medfilt_order, mode="mirror")
+            noise = 100 * (((diode_raw-diode_smooth)**2).mean())**0.5 / diode_raw.mean()
+            preproc_grp.create_dataset("noise", data=noise).attrs["unit"]=r"%"
+            preproc_grp.create_dataset("diode_raw", data=diode_raw).attrs["interpretation"] = "spectrum"
+            preproc_grp.create_dataset("diode_smooth", data=diode_smooth).attrs["interpretation"] = "spectrum"
+            scale = diode_raw/diode_smooth
+            I *= numpy.atleast_2d(scale).T  #noqa
+            Isum *= scale
+            sigma *= numpy.atleast_2d(scale).T
+
+    # Process 1: Chromatogram
+        chroma_grp = nxs.new_class(entry_grp, "1_chromatogram", "NXprocess")
+        chroma_grp["sequence_index"] = self.sequence_index()
+
+        # UV-chromatogram
+        if self.uv_data:
+            uv_data = nxs.new_class(chroma_grp, "UV-Vis", "NXdata")
+            uv_data.attrs["title"] = "UV-Vis - Chromatogram"
+            uv_data["sequence_index"] = self.sequence_index()
+            absorbance = uv_data.create_dataset("absorbance", data=self.uv_data.absorbance)
+            absorbance.attrs["unit"] = "∅"
+            absorbance.attrs["interpretation"] = "spectrum"
+            absorbance.attrs["SILX_style"] = NORMAL_STYLE
+            uv_data.create_dataset("timestamps", data=self.uv_data.timestamps).attrs["unit"] = "s"
+            uv_data.create_dataset("wavelengths", data=self.uv_data.wavelengths).attrs["unit"] = "nm"
+            uv_data.attrs["signal"] = "absorbance"
+            uv_data.attrs["axes"] = ["wavelengths", "timestamps"]
+
+        # SAXS-chromatogram
+        hplc_data = nxs.new_class(chroma_grp, "SAXS", "NXdata")
+        hplc_data.attrs["title"] = "SAXS - Chromatogram"
+        hplc_data["sequence_index"] = self.sequence_index()
+
         sum_ds = hplc_data.create_dataset("sum", data=Isum, dtype=numpy.float32)
         sum_ds.attrs["interpretation"] = "spectrum"
         sum_ds.attrs["long_name"] = "Summed Intensity"
+        sum_ds.attrs["SILX_style"] = NORMAL_STYLE
         frame_ds = hplc_data.create_dataset("frame_ids", data=ids, dtype=numpy.uint32)
         frame_ds.attrs["interpretation"] = "spectrum"
+
         frame_ds.attrs["long_name"] = "frame index"
         hplc_data.attrs["signal"] = "sum"
-        hplc_data.attrs["axes"] = "frame_ids"
+        hplc_data.attrs["axes"] = "timestamps" #"frame_ids"
         chroma_grp.attrs["default"] = posixpath.relpath(hplc_data.name, chroma_grp.name)
         entry_grp.attrs["default"] = posixpath.relpath(hplc_data.name, entry_grp.name)
-        time_ds = hplc_data.create_dataset("timestamps", data=timestamps, dtype=numpy.uint32)
+        time_ds = hplc_data.create_dataset("timestamps", data=timestamps, dtype=numpy.float64)
         time_ds.attrs["interpretation"] = "spectrum"
         time_ds.attrs["long_name"] = "Time stamps (s)"
 
@@ -540,11 +623,10 @@ class HPLC(Plugin):
         guinier_data.attrs["title"] = "Guinier analysis"
     # Stage4 processing: autorg and auto_gpa
         sasm = numpy.vstack((q, I_frc, sigma_frc)).T
-
         try:
             gpa = auto_gpa(sasm)
         except Exception as error:
-            guinier_gpa["Failed"] = "%s: %s" % (error.__class__.__name__, error)
+            guinier_gpa["Failed"] = f"{error.__class__.__name__}: {error}"
             gpa = None
         else:
             #  "Rg sigma_Rg I0 sigma_I0 start_point end_point quality aggregated"
@@ -562,7 +644,7 @@ class HPLC(Plugin):
         try:
             guinier = auto_guinier(sasm)
         except Exception as error:
-            guinier_guinier["Failed"] = "%s: %s" % (error.__class__.__name__, error)
+            guinier_guinier["Failed"] = f"{error.__class__.__name__}: {error}"
             guinier = None
         else:
             #  "Rg sigma_Rg I0 sigma_I0 start_point end_point quality aggregated"
@@ -582,7 +664,7 @@ class HPLC(Plugin):
         try:
             autorg = autoRg(sasm)
         except Exception as err:
-            guinier_autorg["Failed"] = "%s: %s" % (err.__class__.__name__, err)
+            guinier_autorg["Failed"] = f"{err.__class__.__name__}: {err}"
             autorg = None
         else:
             if autorg.Rg < 0:
@@ -618,7 +700,7 @@ class HPLC(Plugin):
 
     # Stage #4 Guinier plot generation:
 
-        q, I, err = sasm.T[:3]
+        q, I, err = sasm.T[:3]  # noqa
         mask = (I > 0) & numpy.isfinite(I) & (q > 0) & numpy.isfinite(q)
         if err is not None:
             mask &= (err > 0.0) & numpy.isfinite(err)
@@ -636,7 +718,7 @@ class HPLC(Plugin):
         dlogI = err[mask] / logI
         q2_ds = guinier_data.create_dataset("q2", data=q2.astype(numpy.float32))
         q2_ds.attrs["unit"] = radius_unit + "⁻²"
-        q2_ds.attrs["long_name"] = "q² (%s⁻²)" % radius_unit
+        q2_ds.attrs["long_name"] = f"q² ({radius_unit}⁻²)"
         q2_ds.attrs["interpretation"] = "spectrum"
         lnI_ds = guinier_data.create_dataset("logI", data=logI.astype(numpy.float32))
         lnI_ds.attrs["long_name"] = "log(I)"
@@ -768,11 +850,11 @@ class HPLC(Plugin):
             res = minimize(bo.opti_evidence, (Dmax, log(alpha)), args=(npt, use_wisdom), method="powell")
             cfg_grp["Powell_steps"] = res.nfev
             cfg_grp["Monte-Carlo_steps"] = 0
+            stats = bo.calc_stats()
         except Exception as error:
-            bift_grp["Failed"] = "%s: %s" % (error.__class__.__name__, error)
+            bift_grp["Failed"] = f"{error.__class__.__name__}: {error}"
             bo = None
         else:
-            stats = bo.calc_stats()
             bift_grp["alpha"] = stats.alpha_avg
             bift_grp["alpha_error"] = stats.alpha_std
             self.Dmax = bift_grp["Dmax"] = stats.Dmax_avg
@@ -792,7 +874,7 @@ class HPLC(Plugin):
             r_ds.attrs["interpretation"] = "spectrum"
 
             r_ds.attrs["unit"] = radius_unit
-            r_ds.attrs["long_name"] = "radius r(%s)" % radius_unit
+            r_ds.attrs["long_name"] = f"radius r({radius_unit})"
             p_ds = bift_data.create_dataset("p(r)", data=stats.density_avg.astype(numpy.float32))
             p_ds.attrs["interpretation"] = "spectrum"
             bift_data["errors"] = stats.density_std
@@ -889,13 +971,13 @@ class HPLC(Plugin):
                 guinier = freesas.autorg.auto_gpa(sasm)
                 try:
                     rti = freesas.invariants.calc_Rambo_Tainer(sasm, guinier)
-                except:
+                except Exception:
                     rti = None
                 try:
                     porod = freesas.invariants.calc_Porod(sasm, guinier)
-                except:
+                except Exception:
                     porod = None
-            except:
+            except Exception:
                 guinier = rti = porod = None
             if guinier is not None:
                 for k, v in zip(["Rg", "Rg_Stdev", "I0", "I0_Stdev", "quality"],
@@ -932,7 +1014,7 @@ class HPLC(Plugin):
             idx = nxdata_grp[axis][()]
             integrated = nxdata_grp.parent["result"]
             signal = integrated.attrs["signal"]
-            I = integrated[signal][()]
+            I = integrated[signal][()]  #noqa
             axes = integrated.attrs["axes"][-1]
             q = integrated[axes][()]
             sigma = integrated["errors"][()]
@@ -970,8 +1052,40 @@ class HPLC(Plugin):
                 if ts_name in meas_grp:
                     timestamps = meas_grp[ts_name][()]
                     break
-        return NexusJuice(filename, h5path, npt, unit, idx, Isum, q, I, sigma, poni, mask, energy, polarization, method, sample, timestamps)
-        "filename h5path npt unit idx Isum q I sigma poni mask energy polarization method sample timestamps"
+            if "diode" in meas_grp:
+                diode = meas_grp["diode"][()]
+            else:
+                diode = []
+
+        return NexusJuice(filename, h5path, npt, unit, idx, Isum, q, I, sigma, poni, mask, energy, polarization, method, sample, timestamps, diode)
+        "filename h5path npt unit idx Isum q I sigma poni mask energy polarization method sample timestamps diode"
+
+    def build_plot(self):
+        """Create a chromatogram in the gallery"""
+        gallery = os.path.join(os.path.dirname(os.path.abspath(self.output_file)), "gallery")
+        filename = os.path.join(gallery, 'chromatogram.png')
+        if not os.path.isdir(gallery):
+            try:
+                os.makedirs(gallery)
+            except Exception as err:
+                self.log_warning(f"Unable to create directory {gallery}; {err.__class__.__name__}: {err}")
+                return
+        sample = self.to_pyarch.get("sample_name", "sample")
+        chromatogram = self.to_pyarch.get("sum_I")
+
+        if chromatogram is not None:
+            fractions = self.to_pyarch.get("merge_frames")
+            if fractions is not None:
+                fractions.sort()
+            hplc_plot(chromatogram,
+                      timestamps=self.to_pyarch.get("time"),
+                      fractions=fractions,
+                      title=f"Chromatograms of {sample}",
+                      filename=filename,
+                      img_format="png",
+                      uv_data=self.uv_data)
+            self.output["chromatogram_file"] = filename
+
 
     def send_to_ispyb(self):
         """Data sent to ISPyB are:
@@ -1008,7 +1122,7 @@ class HPLC(Plugin):
             os.makedirs(dirname, exist_ok=True)
         lines = ["id,ΣI,Rg"]
         idx = 0
-        for I,rg in zip(sum_I, Rg):
+        for I, rg in zip(sum_I, Rg):  # noqa
             lines.append(f"{idx},{I},{rg}")
             idx+=1
         lines.append("")
