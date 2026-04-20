@@ -10,7 +10,7 @@ __authors__ = ["Jérôme Kieffer"]
 __contact__ = "Jerome.Kieffer@ESRF.eu"
 __license__ = "MIT"
 __copyright__ = "European Synchrotron Radiation Facility, Grenoble, France"
-__date__ = "17/03/2026"
+__date__ = "20/04/2026"
 __status__ = "development"
 __version__ = "0.4.1"
 
@@ -241,6 +241,7 @@ class HPLC(Plugin):
         self.to_pyarch = {}
         self.ispyb = None
         self._pid = 0
+        self._time_digits = 0
 
     def sequence_index(self):
         value = self._pid
@@ -376,23 +377,26 @@ class HPLC(Plugin):
         Isum[idx] = numpy.concatenate([i.Isum for i in self.juices])
         sigma[idx] = numpy.vstack([i.sigma for i in self.juices])
 
+        if timestamps:
+            self._time_digits = len(f"{timestamps[-1]:.0f}")
+        else:
+            self._time_digits = 1
+
         # Process 0.5: preprocessing
+        diode_raw = numpy.concatenate([i.diode for i in self.juices])
         medfilt_order = self.input.get("diode_medfilt", 0)
         if medfilt_order >= 2:
             preproc_grp = nxs.new_class(entry_grp, "0_pre-process", "NXprocess")
             preproc_grp["sequence_index"] = self.sequence_index()
             preproc_grp["filter_used"] = "scipy.ndimage.median_filter"
             preproc_grp["filter_size"] = medfilt_order
-            diode_raw = numpy.concatenate([i.diode for i in self.juices])
+
             # diode_smooth = scipy.signal.medfilt(diode_raw, medfilt_order)
             diode_smooth = scipy.ndimage.median_filter(
-                diode_raw, medfilt_order, mode="mirror"
-            )
-            noise = (
-                100
-                * (((diode_raw - diode_smooth) ** 2).mean()) ** 0.5
-                / diode_raw.mean()
-            )
+                                    diode_raw, medfilt_order,
+                                    mode="mirror")
+            noise = (100.0 * (((diode_raw - diode_smooth) ** 2).mean()) ** 0.5 /
+                                    diode_raw.mean())
             preproc_grp.create_dataset("noise", data=noise).attrs["unit"] = r"%"
             preproc_grp.create_dataset("diode_raw", data=diode_raw).attrs[
                 "interpretation"
@@ -404,6 +408,9 @@ class HPLC(Plugin):
             I *= numpy.atleast_2d(scale).T  # noqa
             Isum *= scale
             sigma *= numpy.atleast_2d(scale).T
+            diode = diode_smooth
+        else:
+            diode = diode_raw
 
         # Process 1: Chromatogram
         chroma_grp = nxs.new_class(entry_grp, "1_chromatogram", "NXprocess")
@@ -438,10 +445,16 @@ class HPLC(Plugin):
         sum_ds.attrs["interpretation"] = "spectrum"
         sum_ds.attrs["long_name"] = "Summed Intensity"
         sum_ds.attrs["SILX_style"] = NORMAL_STYLE
+
+        sum_ds = hplc_data.create_dataset("diode", data=diode, dtype=numpy.float32)
+        sum_ds.attrs["interpretation"] = "spectrum"
+        sum_ds.attrs["long_name"] = "Beam-stop diode signal"
+        sum_ds.attrs["SILX_style"] = NORMAL_STYLE
+
         frame_ds = hplc_data.create_dataset("frame_ids", data=ids, dtype=numpy.uint32)
         frame_ds.attrs["interpretation"] = "spectrum"
-
         frame_ds.attrs["long_name"] = "frame index"
+
         hplc_data.attrs["signal"] = "sum"
         hplc_data.attrs["axes"] = "timestamps"  # "frame_ids"
         chroma_grp.attrs["default"] = posixpath.relpath(hplc_data.name, chroma_grp.name)
@@ -486,7 +499,7 @@ class HPLC(Plugin):
         logi = numpy.arcsinh(I.T)
         U, S, V = numpy.linalg.svd(logi, full_matrices=False)
 
-        # Number of Eignevector to keep:
+        # Number of Eigenvector to keep:
         svd_grp["Ref"] = "https://arxiv.org/pdf/1305.5870.pdf"
         beta = nframes / nbin if nframes <= nbin else 1.0
         omega = 0.56 * beta**3 - 0.95 * beta**2 + 1.82 * beta + 1.43
@@ -637,9 +650,14 @@ class HPLC(Plugin):
         sigma = self.to_pyarch["subtracted_Stdev"]
 
         time = self.to_pyarch["time"]
+
+        template = f"%{self._time_digits}.0fs-%{self._time_digits}.0fs"
+        time_slice = template % (time[fraction.start],
+                                 time[min(fraction.stop, time.size-1)])
+        # time_slice = f"{time[fraction.start]:.0f}s-{time[min(fraction.stop, time.size-1)]:.0f}s"
         f_grp = nxs.new_class(
             top_grp,
-            f"{time[fraction.start]:.0f}s-{time[fraction.stop]:.0f}s",
+            time_slice,
             "NXprocess",
         )
         f_grp["sequence_index"] = self.sequence_index()
@@ -653,7 +671,7 @@ class HPLC(Plugin):
         avg_data["sequence_index"] = self.sequence_index()
         avg_data.attrs["SILX_style"] = SAXS_STYLE
         avg_data.attrs["title"] = (
-            f"{sample.name}, frames {fraction.start}-{fraction.stop} averaged, buffer subtracted"
+            f"{sample.name}, frames {fraction.start}-{fraction.stop} averaged ({time_slice}), buffer subtracted"
         )
         avg_data.attrs["signal"] = "I"
         avg_data.attrs["axes"] = radial_unit
