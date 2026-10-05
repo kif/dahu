@@ -4,15 +4,17 @@ __author__ = "Jérôme Kieffer"
 __contact__ = "Jerome.Kieffer@ESRF.eu"
 __license__ = "MIT"
 __copyright__ = "European Synchrotron Radiation Facility, Grenoble, France"
-__date__ = "27/05/2025"
+__date__ = "17/09/2026"
 __status__ = "production"
 __docformat__ = 'restructuredtext'
 
+import logging
 import os
 import sys
 import time
-import logging
+
 import h5py
+
 logger = logging.getLogger(__name__)
 
 
@@ -29,7 +31,7 @@ def get_isotime(forceTime=None):
     gmtime = time.gmtime(forceTime)
     tz_h = localtime.tm_hour - gmtime.tm_hour
     tz_m = localtime.tm_min - gmtime.tm_min
-    return "%s%+03i:%02i" % (time.strftime("%Y-%m-%dT%H:%M:%S", localtime), tz_h, tz_m)
+    return time.strftime("%Y-%m-%dT%H:%M:%S", localtime)+f"{tz_h:+03d}:{tz_m:02d}"
 
 
 def from_isotime(text, use_tz=False):
@@ -63,7 +65,7 @@ def is_hdf5(filename):
     """
     signature = [137, 72, 68, 70, 13, 10, 26, 10]
     if not os.path.exists(filename):
-        raise IOError("No such file %s" % (filename))
+        raise OSError(f"No such file {filename}")
     with open(filename, "rb") as f:
         raw = f.read(8)
     sig = [ord(i) for i in raw] if sys.version_info[0] < 3 else [int(i) for i in raw]
@@ -128,7 +130,7 @@ class Nexus:
                         mode = "a"
                 try:
                     if mode == "r" and not pure:
-                        self.file_handle = open(self.filename, mode="rb")
+                        self.file_handle = open(self.filename, mode="rb")  # noqa:  SIM115
                         self.h5 = h5py.File(self.file_handle, mode="r")
                     else:
                         self.file_handle = None
@@ -150,7 +152,7 @@ class Nexus:
                     self.mode = "a"
 
             if not pure and self.mode == "r" and h5py.version.version_tuple >= (2, 9):
-                self.file_handle = open(self.filename, mode=self.mode + "b")
+                self.file_handle = open(self.filename, mode=self.mode + "b")  # noqa:  SIM115
                 self.h5 = h5py.File(self.file_handle, mode=self.mode)
             else:
                 self.file_handle = None
@@ -175,13 +177,12 @@ class Nexus:
         Close the file and update all entries.
         """
         try:
-            if self.mode != "r":
-                if self.h5:
-                    end_time = get_isotime(end_time)
-                    while self.to_close:
-                        entry = self.to_close.pop()
-                        entry["end_time"] = end_time
-                    self.h5.attrs["file_update_time"] = get_isotime()
+            if self.mode != "r" and self.h5:
+                end_time = get_isotime(end_time)
+                while self.to_close:
+                    entry = self.to_close.pop()
+                    entry["end_time"] = end_time
+                self.h5.attrs["file_update_time"] = get_isotime()
         except Exception as error:
             sys.stderr.write(f"{type(error)}: {error},\nwhile finalizing Nexus file\n")
 
@@ -267,7 +268,7 @@ class Nexus:
 
         if not force_name:
             nb_entries = len(self.get_entries())
-            entry = "%s_%04i" % (entry, nb_entries)
+            entry = f"{entry}_{nb_entries:04d}"
         entry_grp = self.h5
         for i in entry.split("/"):
             if i:
@@ -318,7 +319,7 @@ class Nexus:
         from . import __version__ as version
         entry_grp = self.new_entry(entry)
         pyFAI_grp = self.new_class(entry_grp, subentry, "NXsubentry")
-        pyFAI_grp["definition_local"] = str("pyFAI")
+        pyFAI_grp["definition_local"] = "pyFAI"
         pyFAI_grp["definition_local"].attrs["version"] = str(version)
         det_grp = self.new_class(pyFAI_grp, name, "NXdetector")
         return det_grp

@@ -1,4 +1,3 @@
-# coding: utf-8
 # /*##########################################################################
 #
 # Copyright (c) 2013-2024 European Synchrotron Radiation Facility
@@ -27,7 +26,6 @@
 Data Analysis Highly tailored for Upbl09a
 """
 
-from __future__ import with_statement, print_function, absolute_import, division
 
 __authors__ = ["Jérôme Kieffer"]
 __contact__ = "Jerome.Kieffer@ESRF.eu"
@@ -37,14 +35,15 @@ __date__ = "11/03/2026"
 __status__ = "production"
 
 import os
+
+from . import job as job
+from . import plugin as plugin
 from . import utils as utils
 from .factory import plugin_factory as plugin_factory
-from . import plugin as plugin
-from . import job as job
 
 project = os.path.basename(os.path.dirname(os.path.abspath(__file__)))
 try:
     from .version import __date__ as date  # noqa
     from .version import version, version_info, hexversion, strictversion, citation  # noqa
 except ImportError:
-    raise RuntimeError("Do NOT use %s from its sources: build it and use the built version" % project)
+    raise RuntimeError(f"Do NOT use {project} from its sources: build it and use the built version")
