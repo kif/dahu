@@ -73,7 +73,9 @@ def get_workdir(basedir=None):
             subdir = f"dahu_{get_isotime(for_path=True)}"
             workdir = os.path.join(basedir, subdir)
         if not os.path.isdir(workdir):
-            os.makedirs(workdir)
+            # Several workers can import dahu at the same second and compute the
+            # same `dahu_<timestamp>` workdir: tolerate the directory existing.
+            os.makedirs(workdir, exist_ok=True)
         globals()["workdir"] = workdir
     return workdir
 
