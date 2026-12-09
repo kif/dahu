@@ -789,7 +789,7 @@ class IntegrateMultiframe(Plugin):
                                           correctSolidAngle=self.correct_solidangle,
                                           method=method)
             if self.q_scale != "linear":
-                res.linearize_radial()
+                res = res.linearize_radial()
             intensity[idx] = res.intensity
             sigma[idx] = res.sigma
             raw.append(res)
@@ -807,7 +807,7 @@ class IntegrateMultiframe(Plugin):
                                                    correctSolidAngle=self.correct_solidangle,
                                                    method=method)
                     if self.q_scale != "linear":
-                        azim.linearize_radial()
+                        azim = azim.linearize_radial()
                     spottiness[idx] = calc_spottiness(azim)
                     accumulators.sum_signal[idx] = azim.sum_signal
                     accumulators.sum_normalization[idx] = azim.sum_normalization
