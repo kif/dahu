@@ -10,7 +10,7 @@ __license__ = "MIT"
 __copyright__ = "European Synchrotron Radiation Facility, Grenoble, France"
 __date__ = "07/10/2026"
 __status__ = "production"
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 import copy
 import json
@@ -117,7 +117,9 @@ class IntegrateMultiframe(Plugin):
       "poni_file": "/tmp/example.poni",
       "mask_file": "/tmp/mask.edf",
       "npt": 1000,
-      "energy": 12.0, #keV
+      "q_scale": "linear", # can be arcsinh
+      "q_range": [0, 20], # 1/nm
+      "energy": 12.0, # keV
       "fidelity_abs": 1e-5,
       "fidelity_rel": 1e-3,
       "hplc_mode": 0,
@@ -160,6 +162,8 @@ class IntegrateMultiframe(Plugin):
         self.npt = 1000
         self.timeout = 10
         self.unit = pyFAI.units.to_unit("q_nm^-1")
+        self.q_range = None
+        self.q_scale = "linear"
         # self.polarization_factor = 0.9 --> constant
         self.poni = self.mask = None
         self.energy = None
@@ -227,7 +231,15 @@ class IntegrateMultiframe(Plugin):
         self.frame_ids = numpy.ascontiguousarray(self.input.get("frame_ids", []), dtype=numpy.uint32)
         self.nb_frames = len(self.frame_ids)
         self.npt = self.input.get("npt", self.npt)
-        self.unit = pyFAI.units.to_unit(self.input.get("unit", self.unit))
+        self.q_scale = self.input.get("q_scale", self.q_scale)
+        self.q_range = self.input.get("q_range", self.q_range)
+        if self.q_scale == "arcsinh":
+            self.unit = pyFAI.units.to_unit("arcsinh(q.nm)_None")
+            if self.q_range is not None:
+                self.q_range = [numpy.arcsinh(i) for i in self.q_range]
+        else:
+            self.unit = pyFAI.units.to_unit(self.input.get("unit", self.unit))
+
         self.poni = self.input.get("poni_file")
         if self.poni is None:
             self.log_error("No poni-file provided! aborting", do_raise=True)
@@ -747,8 +759,11 @@ class IntegrateMultiframe(Plugin):
                                           variance = numpy.maximum(0, frame),
                                           polarization_factor=polarization_factor,
                                           unit=self.unit,
+                                          radial_range=self.q_range,
                                           safe=False,
                                           method=method)
+            if self.q_scale != "linear":
+                res.linearize()
             intensity[idx] = res.intensity
             sigma[idx] = res.sigma
             raw.append(res)
@@ -761,8 +776,11 @@ class IntegrateMultiframe(Plugin):
                                                    error_model="azimuthal",
                                                    polarization_factor=polarization_factor,
                                                    unit=self.unit,
+                                                   radial_range=self.q_range,
                                                    safe=False,
                                                    method=method)
+                    if self.q_scale != "linear":
+                        res.linearize()
                     spottiness[idx] = calc_spottiness(azim)
                     accumulators.sum_signal[idx] = azim.sum_signal
                     accumulators.sum_normalization[idx] = azim.sum_normalization
