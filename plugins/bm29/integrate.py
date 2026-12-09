@@ -26,6 +26,7 @@ import h5py
 import numpy
 import pyFAI
 import scipy
+from pyFAI.containers import SolidAngleCorrection
 from urllib3.util import parse_url
 
 from dahu.factory import register
@@ -127,7 +128,8 @@ class IntegrateMultiframe(Plugin):
       "mask_file": "/tmp/mask.edf",
       "npt": 1000,
       "q_scale": "linear", # can be arcsinh
-      "q_range": [0, 20], # 1/nm
+      "q_range": [0, 20],  # 1/nm
+      "absolute_solidangle": False, #True for merge SAXS-WAXS. Pay attention to normalization_factor->
       "energy": 12.0, # keV
       "fidelity_abs": 1e-5,
       "fidelity_rel": 1e-3,
@@ -187,6 +189,7 @@ class IntegrateMultiframe(Plugin):
         self.spot_thres = 3
         self.valid_frames = None  # Frames with flares
         self.frame_ids = []
+        self.correct_solidangle = SolidAngleCorrection.RELATIVE
 
     def setup(self, kwargs=None):
         logger.debug("IntegrateMultiframe.setup")
@@ -266,6 +269,8 @@ class IntegrateMultiframe(Plugin):
         self.compute_spottiness = bool(self.input.get("spottiness", True))
         self.normalization_factor = float(self.input.get("normalization_factor", 1))
         self.scale_factor = float(self.input.get("exposure_time", 1)) / self.normalization_factor
+        if self.input.get("absolute_solidangle", False):
+            self.correct_solidangle = SolidAngleCorrection.ABSOLUTE
 
     def teardown(self):
         Plugin.teardown(self)
@@ -781,6 +786,7 @@ class IntegrateMultiframe(Plugin):
                                           unit=self.unit,
                                           radial_range=self.q_range,
                                           safe=False,
+                                          correctSolidAngle=self.correct_solidangle,
                                           method=method)
             if self.q_scale != "linear":
                 res.linearize_radial()
@@ -798,9 +804,10 @@ class IntegrateMultiframe(Plugin):
                                                    unit=self.unit,
                                                    radial_range=self.q_range,
                                                    safe=False,
+                                                   correctSolidAngle=self.correct_solidangle,
                                                    method=method)
                     if self.q_scale != "linear":
-                        res.linearize()
+                        azim.linearize_radial()
                     spottiness[idx] = calc_spottiness(azim)
                     accumulators.sum_signal[idx] = azim.sum_signal
                     accumulators.sum_normalization[idx] = azim.sum_normalization
