@@ -8,7 +8,7 @@ __authors__ = ["Jérôme Kieffer"]
 __contact__ = "Jerome.Kieffer@ESRF.eu"
 __license__ = "MIT"
 __copyright__ = "European Synchrotron Radiation Facility, Grenoble, France"
-__date__ = "14/10/2026"
+__date__ = "19/11/2026"
 __status__ = "development"
 __version__ = "0.8.0"
 
@@ -454,9 +454,10 @@ def _select_scan(h5file, image_file):
         for scan in scans:
             for name in scan["measurement"]:
                 dataset = scan["measurement"].get(name)
-                if isinstance(dataset, h5py.Dataset) and dataset.is_virtual:
-                    if any(target == os.path.basename(source.file_name)
-                           for source in dataset.virtual_sources()):
+                if (isinstance(dataset, h5py.Dataset) and
+                    dataset.is_virtual and
+                    any(target == os.path.basename(source.file_name)
+                           for source in dataset.virtual_sources())):
                         return scan
     return scans[0] if len(scans) == 1 else None
 
@@ -1274,14 +1275,17 @@ class HPLC(Plugin):
         raw_ds = diode_data.create_dataset("raw", data=diode_raw.astype(numpy.float32))
         raw_ds.attrs["interpretation"] = "spectrum"
         raw_ds.attrs["long_name"] = "Beam-stop diode intensity"
+        raw_ds.attrs["units"] = "A"
         smooth_ds = diode_data.create_dataset("smooth", data=diode_smooth.astype(numpy.float32))
         smooth_ds.attrs["interpretation"] = "spectrum"
         smooth_ds.attrs["formula"] = ("left untouched" if algorithm == "none" else
                                       f"{algorithm} filter, {2 * (filter_size // 2) + 1} frames wide")
+        smooth_ds.attrs["units"] = "A"
         smooth_err_ds = diode_data.create_dataset(
             "smooth_errors", data=numpy.full(nframes, diode_error, dtype=numpy.float32))
         smooth_err_ds.attrs["interpretation"] = "spectrum"
         smooth_err_ds.attrs["formula"] = "Incertainty on the smoothed diode value"
+        smooth_err_ds.attrs["units"] = "A"
         smooth_err_ds.attrs["comment"] = ("`noise` when nothing is smoothed, `residual` "
                                           "otherwise, both in absolute units")
         frame_ds = diode_data.create_dataset("frame_idx", data=ids)
