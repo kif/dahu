@@ -14,7 +14,7 @@ __authors__ = ["Jérôme Kieffer"]
 __contact__ = "Jerome.Kieffer@ESRF.eu"
 __license__ = "MIT"
 __copyright__ = "European Synchrotron Radiation Facility, Grenoble, France"
-__date__ = "07/10/2026"
+__date__ = "10/12/2026"
 __status__ = "development"
 __version__ = "0.1.0"
 
@@ -273,6 +273,9 @@ def bift_analysis(nxs, parent_grp, name, sequence_index, sasm, guinier, radius_u
     bift_data.attrs["title"] = "Pair distance distribution function p(r)"
 
     cfg_grp = nxs.new_class(bift_grp, "configuration", "NXcollection")
+    # Remove data with I=δI=0
+    mask = numpy.logical_or(sasm[:,1]!=0, sasm[:,2]!=0)
+    sasm = sasm[mask]
     q, I, err = sasm.T[:3]
     try:
         bo = BIFT(q, I, err)
