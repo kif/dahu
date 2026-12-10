@@ -8,7 +8,7 @@ __authors__ = ["Jérôme Kieffer"]
 __contact__ = "Jerome.Kieffer@ESRF.eu"
 __license__ = "MIT"
 __copyright__ = "European Synchrotron Radiation Facility, Grenoble, France"
-__date__ = "19/11/2026"
+__date__ = "10/12/2026"
 __status__ = "production"
 __version__ = "0.6.0"
 
@@ -823,6 +823,9 @@ class IntegrateMultiframe(Plugin):
                     spottiness = accumulators = None
             if self.ispyb.url:
                 self.to_pyarch[idx] = res
+        if self.q_scale != "linear":
+            # restore the unit name unit
+            self.unit = res.unit
         if len(self.monitor_values) == 0 or len(data)==0:
             self.log_error(f"No frame iterated over in process1_integration! len(frames): {len(data)} len(monitor): {len(self.monitor_values)}", do_raise=False)
             radial = numpy.zeros(self.npt, dtype=numpy.float32)

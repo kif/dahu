@@ -297,10 +297,9 @@ def bift_analysis(nxs, parent_grp, name, sequence_index, sasm, guinier, radius_u
     bift_data.attrs["title"] = "Pair distance distribution function p(r)"
 
     cfg_grp = nxs.new_class(bift_grp, "configuration", "NXcollection")
-    # Remove data with I=δI=0
-    mask = numpy.logical_or(sasm[:,1]!=0, sasm[:,2]!=0)
-    sasm = sasm[mask]
-    q, I, err = sasm.T[:3]
+    # Remove data with NaNs
+    mask = numpy.isfinite(sasm[:,1])
+    q, I, err = sasm[mask].T[:3]
     try:
         bo = BIFT(q, I, err)
         cfg_grp["Rg"] = guinier.Rg
