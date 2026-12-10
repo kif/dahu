@@ -297,6 +297,7 @@ def bift_analysis(nxs, parent_grp, name, sequence_index, sasm, guinier, radius_u
     bift_data.attrs["title"] = "Pair distance distribution function p(r)"
 
     cfg_grp = nxs.new_class(bift_grp, "configuration", "NXcollection")
+    q_all = sasm[:, 0]
     # Remove data with NaNs
     mask = numpy.isfinite(sasm[:,1])
     q, I, err = sasm[mask].T[:3]
@@ -362,7 +363,7 @@ def bift_analysis(nxs, parent_grp, name, sequence_index, sasm, guinier, radius_u
 
     if curve_data is not None:
         r = stats.radius
-        T = numpy.outer(q, r / pi)
+        T = numpy.outer(q_all, r / pi)
         T = (4 * pi * (r[-1] - r[0]) / (len(r) - 1)) * numpy.sinc(T)
         bift_ds = curve_data.create_dataset("BIFT", data=T.dot(stats.density_avg).astype(numpy.float32))
         bift_ds.attrs["interpretation"] = "spectrum"
