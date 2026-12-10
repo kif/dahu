@@ -21,6 +21,7 @@ __version__ = "0.1.0"
 import itertools
 import logging
 import posixpath
+import traceback
 from math import log, pi
 from typing import NamedTuple
 
@@ -331,7 +332,7 @@ def bift_analysis(nxs, parent_grp, name, sequence_index, sasm, guinier, radius_u
         cfg_grp["Monte-Carlo_steps"] = 0
         stats = bo.calc_stats()
     except Exception as error:
-        bift_grp["Failed"] = f"{error.__class__.__name__}: {error}"
+        bift_grp["Failed"] = f"{error.__class__.__name__}: {error}\n{traceback.format_exc()}"
         return None
 
     bift_grp["alpha"] = stats.alpha_avg
