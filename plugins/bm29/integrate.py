@@ -357,7 +357,9 @@ class IntegrateMultiframe(Plugin):
         "create the nexus result file with basic structure"
         dirname = os.path.dirname(self.output_file)
         if dirname and not os.path.isdir(dirname):
-            os.makedirs(dirname)
+            # The two detectors of one scan write into the same output directory:
+            # several integrate jobs can create it at the same time.
+            os.makedirs(dirname, exist_ok=True)
         creation_time = os.stat(self.input_file).st_ctime
         nxs = self.nxs = Nexus(self.output_file, mode="w", creator="dahu")
 
