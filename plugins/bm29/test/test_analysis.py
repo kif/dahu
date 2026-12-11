@@ -343,6 +343,54 @@ class TestAnalysis(unittest.TestCase):
             self.assertGreater(res.bift.Dmax_avg, 2 * res.guinier.Rg, msg="Dmax larger than 2·Rg")
         self.assertEqual(res1.guinier.Rg, res2.guinier.Rg)
 
+    def run_saxs_analysis(self, sasm, name):
+        "Run saxs_analysis on a curve, return the AnalysisResult and the start_point stored in the file"
+        with Nexus(os.path.join(self.workdir, f"{name}.h5"), mode="w") as nxs:
+            entry = nxs.new_entry("entry", "test", force_time="2026-01-01T00:00:00")
+            res = analysis.saxs_analysis(nxs, entry, sasm, "nm", SequenceIndex(1))
+            stored = entry["1_Guinier_analysis/guinier/start_point"][()]
+        return res, stored
+
+    def test_saxs_analysis_invalid_bins(self):
+        "Empty bins at both ends, as with a q_range wider than the detector, change nothing"
+        rng = numpy.random.default_rng(3)
+        q = numpy.linspace(0.05, 4.0, 500)
+        intensity = sphere(q) * (1 + 0.01 * rng.standard_normal(q.size))
+        sasm = numpy.vstack((q, intensity, 0.01 * intensity + 1e-4)).T
+        lead, trail = 20, 50
+        step = q[1] - q[0]
+        padded = numpy.full((lead + q.size + trail, 3), numpy.nan)
+        padded[:, 0] = q[0] + step * numpy.arange(-lead, q.size + trail)
+        padded[lead:lead + q.size, 1:] = sasm[:, 1:]
+        clean, clean_stored = self.run_saxs_analysis(sasm, "clean")
+        res, stored = self.run_saxs_analysis(padded, "padded")
+        self.assertTrue(numpy.isfinite(res.volume), "a NaN does not reach the Porod volume")
+        self.assertAlmostEqual(res.volume, clean.volume, places=6)
+        self.assertAlmostEqual(res.guinier.Rg, clean.guinier.Rg, places=6)
+        self.assertAlmostEqual(res.rti.Vc, clean.rti.Vc, places=6)
+        self.assertIsNotNone(res.bift)
+        # The bounds of the Guinier region refer to the curve as provided, NaN included
+        self.assertEqual(res.guinier.start_point, clean.guinier.start_point + lead)
+        self.assertEqual(res.guinier.end_point, clean.guinier.end_point + lead)
+        self.assertEqual(stored, res.guinier.start_point)
+        self.assertEqual(clean_stored, clean.guinier.start_point)
+
+    def test_porod_volume_ignores_high_q(self):
+        "A flat residual of the subtraction over a SWAXS range does not wreck the Porod volume"
+        rng = numpy.random.default_rng(4)
+        q = numpy.sinh(numpy.linspace(numpy.arcsinh(0.05), numpy.arcsinh(20.0), 800))
+        intensity = sphere(q, I0=1000.0) - 1e-3  # sphere() adds a background of 1e-3
+        sigma = 0.003 * intensity + 2e-4
+        volumes = []
+        for residual in (0.0, 0.1):  # 1e-4·I₀
+            noisy = intensity + residual + sigma * rng.standard_normal(q.size)
+            res, _ = self.run_saxs_analysis(numpy.vstack((q, noisy, sigma)).T, f"residual_{residual}")
+            volumes.append(res.volume)
+        # 4π/3·3³ = 113 nm³; truncation at q·Rg = 8 misses the Porod tail, hence the margin
+        for volume in volumes:
+            self.assertAlmostEqual(volume, 4 / 3 * numpy.pi * 27, delta=15)
+        self.assertAlmostEqual(volumes[1] / volumes[0], 1, delta=0.03)
+
 
 class TestBackgroundSelection(unittest.TestCase):
     """The scoring and the thresholding of the background candidates in `hplc`.

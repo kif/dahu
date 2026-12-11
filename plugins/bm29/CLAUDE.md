@@ -264,6 +264,8 @@ or the elution conditions change.
 | `BACKGROUND_MIN_FRAMES` | `8` curves | Floor under `knee_threshold()`. The knee is a shape, not a significance test: on a handful of curves, or against one wild score, it can fall almost anywhere. |
 | `ZIP_COMPRESSION` | `ZIP_DEFLATED` | bzip2 and lzma give 5.9 and 4.4 MB against 7.0, but Windows does not read them and these files go to users. |
 | `GUINIER_QRG_LIMIT` | `1.0` (`analysis.py`) | Largest q·Rg at which a fit may start. Past it Guinier and BIFT disagree by 52 % on Rg, against 7 % below 0.6. |
+| `POROD_QRG_MAX` | `8.0` (`analysis.py`) | Upper bound of the Porod invariant, as datporod. Untruncated, a flat subtraction residual of 1e-4·I₀ took a 3 nm sphere from 113 to 45 nm³ over 0–20 nm⁻¹; truncated, it stays within 10 %. |
+| `BIFT_QMAX` | `5.0` nm⁻¹ (`analysis.py`) | Upper end of the data fitted by the BIFT: the SAXS range. The fit is still simulated over the whole curve. |
 
 Two more are not constants but hardcoded at their call site, and deserve to become
 inputs the day they need tuning: `nsigma = 5.0`, the width of both gates, and

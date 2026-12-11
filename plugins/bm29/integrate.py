@@ -823,14 +823,17 @@ class IntegrateMultiframe(Plugin):
                     spottiness = accumulators = None
             if self.ispyb.url:
                 self.to_pyarch[idx] = res
-        if self.q_scale != "linear":
-            # restore the unit name unit
-            self.unit = res.unit
         if len(self.monitor_values) == 0 or len(data)==0:
             self.log_error(f"No frame iterated over in process1_integration! len(frames): {len(data)} len(monitor): {len(self.monitor_values)}", do_raise=False)
             radial = numpy.zeros(self.npt, dtype=numpy.float32)
+            if self.q_scale != "linear":
+                # No result to take the unit from: arcsinh(q.nm) linearizes into q in nm⁻¹
+                self.unit = pyFAI.units.to_unit("q_nm^-1")
         else:
             radial = res.radial
+            if self.q_scale != "linear":
+                # The radial axis was linearized: from now on the unit is the linear one
+                self.unit = res.unit
         return IntegrationResult(radial, intensity, sigma, spottiness, accumulators, raw)
 
     def process2_renormalize(self,

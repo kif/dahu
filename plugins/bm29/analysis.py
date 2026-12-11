@@ -46,6 +46,22 @@ starts beyond 1, Guinier and BIFT disagree by 52 % on Rg, against 7 % when it st
 below 0.6. Such a fraction is declared invalid and the analysis stops there, BIFT
 included: it is the most expensive step and would only refine a meaningless number."""
 
+POROD_QRG_MAX = 8.0
+"""Largest q·Rg entering the Porod invariant, as datporod (ATSAS) does.
+
+The invariant integrates I(q)·q², so any flat residual B left by the buffer subtraction
+adds B·q_max³/3 to it and the volume collapses as the q-range grows. On a sphere of
+3 nm with a residual of 1e-4·I₀, integrating up to 20 nm⁻¹ gives 45 nm³ for 113, while
+the volume truncated at q·Rg = 8 stays within 10 % whatever the residual and the range
+(the missing Porod tail biases it upwards by those 10 %)."""
+
+BIFT_QMAX = 5.0
+"""Largest q (nm⁻¹) fitted by the BIFT, the upper end of the SAXS detector of BM29.
+
+Beyond it the curve carries the internal structure of the molecule and the residual of
+the solvent, which a p(r) bounded by Dmax and sampled on 64 points cannot describe.
+The fitted curve is still simulated over the whole q-range."""
+
 
 class AnalysisResult(NamedTuple):
     """Results of the SAXS analysis sequence. Fields are None when the step failed or was not reached"""
@@ -65,8 +81,12 @@ def _new_process(nxs, parent_grp, name, sequence_index, program):
     return grp
 
 
-def _store_rg(grp, fit, radius_unit, q=None):
-    "Store a RG_RESULT into a NXcollection, with qmin·Rg and qmax·Rg if q is provided"
+def _store_rg(grp, fit, radius_unit, q=None, valid=None):
+    """Store a RG_RESULT into a NXcollection, with qmin·Rg and qmax·Rg if q is provided
+
+    :param valid: when the fit was performed on sasm[valid], the bounds are stored as
+                  indices into sasm, the curve as written in the file
+    """
     #  "Rg sigma_Rg I0 sigma_I0 start_point end_point quality aggregated"
     grp["Rg"] = fit.Rg
     grp["Rg"].attrs["unit"] = radius_unit
@@ -74,16 +94,46 @@ def _store_rg(grp, fit, radius_unit, q=None):
     grp["Rg_error"].attrs["unit"] = radius_unit
     grp["I0"] = fit.I0
     grp["I0_error"] = fit.sigma_I0
+    if q is not None:
+        grp["qₘᵢₙ·Rg"] = fit.Rg * q[fit.start_point]
+        grp["qₘₐₓ·Rg"] = fit.Rg * q[fit.end_point - 1]
+    if valid is not None:
+        fit = _remap_rg(fit, valid)
     grp["start_point"] = fit.start_point
     grp["end_point"] = fit.end_point
     grp["quality"] = fit.quality
     grp["aggregated"] = fit.aggregated
-    if q is not None:
-        grp["qₘᵢₙ·Rg"] = fit.Rg * q[fit.start_point]
-        grp["qₘₐₓ·Rg"] = fit.Rg * q[fit.end_point - 1]
 
 
-def guinier_analysis(nxs, parent_grp, name, sequence_index, sasm, radius_unit):
+def valid_points(sasm):
+    """Indices of the points of a curve usable by the analysis
+
+    Bins no pixel contributes to come out as NaN once divided by their normalization,
+    which happens at both ends as soon as the integration range exceeds what the
+    detector covers. Negative intensities are kept: they are legitimate after a
+    subtraction.
+
+    :param sasm: 2D array with q, I, sigma as columns
+    :return: 1d array of indices into sasm
+    """
+    q, I, err = sasm.T[:3]
+    return numpy.flatnonzero(numpy.isfinite(q) & (q > 0) & numpy.isfinite(I)
+                             & numpy.isfinite(err) & (err > 0))
+
+
+def _remap_rg(fit, valid):
+    """Express the bounds of a Guinier fit performed on sasm[valid] as indices into sasm
+
+    :param fit: RG_RESULT obtained on the curated curve
+    :param valid: output of valid_points
+    :return: RG_RESULT
+    """
+    def remap(index):
+        return int(valid[index]) if index < valid.size else int(valid[-1]) + 1
+    return fit._replace(start_point=remap(fit.start_point), end_point=remap(fit.end_point))
+
+
+def guinier_analysis(nxs, parent_grp, name, sequence_index, sasm, radius_unit, valid=None):
     """Perform the Guinier analysis with 3 algorithms (GPA, auto_guinier, autorg) and keep the best one.
 
     :param nxs: opened Nexus file object
@@ -92,7 +142,10 @@ def guinier_analysis(nxs, parent_grp, name, sequence_index, sasm, radius_unit):
     :param sequence_index: index of the process
     :param sasm: 2D array with q, I, sigma as columns
     :param radius_unit: "nm" or "Å"
-    :return: the selected Guinier fit (RG_RESULT), or None when every algorithm failed
+    :param valid: indices of sasm into the curve as written in the file (output of valid_points),
+                  used only to store the bounds of the fits as indices into that curve
+    :return: the selected Guinier fit (RG_RESULT) with bounds as indices into sasm,
+             or None when every algorithm failed
              or when the retained fit starts past GUINIER_QRG_LIMIT
     """
     guinier_grp = _new_process(nxs, parent_grp, name, sequence_index, "freesas.autorg")
@@ -110,7 +163,7 @@ def guinier_analysis(nxs, parent_grp, name, sequence_index, sasm, radius_unit):
         guinier_gpa["Failed"] = f"{error.__class__.__name__}: {error}"
         gpa = None
     else:
-        _store_rg(guinier_gpa, gpa, radius_unit, q)
+        _store_rg(guinier_gpa, gpa, radius_unit, q, valid)
 
     try:
         guinier = auto_guinier(sasm)
@@ -118,7 +171,7 @@ def guinier_analysis(nxs, parent_grp, name, sequence_index, sasm, radius_unit):
         guinier_guinier["Failed"] = f"{error.__class__.__name__}: {error}"
         guinier = None
     else:
-        _store_rg(guinier_guinier, guinier, radius_unit, q)
+        _store_rg(guinier_guinier, guinier, radius_unit, q, valid)
 
     try:
         autorg = autoRg(sasm)
@@ -130,7 +183,7 @@ def guinier_analysis(nxs, parent_grp, name, sequence_index, sasm, radius_unit):
             guinier_autorg["Failed"] = "No Guinier region found with this algorithm"
             autorg = None
         else:
-            _store_rg(guinier_autorg, autorg, radius_unit, q)
+            _store_rg(guinier_autorg, autorg, radius_unit, q, valid)
 
     #  take one of the fits
     if guinier:
@@ -270,15 +323,17 @@ def invariants(nxs, parent_grp, name, sequence_index, sasm, guinier):
     sigma_mass_ds = rti_data.create_dataset("mass_error", data=rti.sigma_mass)
     sigma_mass_ds.attrs["unit"] = "kDa"
 
-    # Porod
-    volume = freesas.invariants.calc_Porod(sasm, guinier)
+    # Porod, truncated where a residual of the subtraction would dominate the invariant
+    porod_range = sasm[:, 0] * guinier.Rg <= POROD_QRG_MAX
+    volume = freesas.invariants.calc_Porod(sasm[porod_range], guinier)
     volume_ds = rti_data.create_dataset("volume", data=volume)
     volume_ds.attrs["unit"] = "nm³"
-    volume_ds.attrs["formula"] = "Porod: V = 2*π²I₀²/(sum_q I(q)q² dq)"
+    volume_ds.attrs["formula"] = "Porod: V = 2*π²I₀/(sum_q I(q)q² dq)"
+    volume_ds.attrs["qmax·Rg"] = POROD_QRG_MAX
     return rti, volume
 
 
-def bift_analysis(nxs, parent_grp, name, sequence_index, sasm, guinier, radius_unit, curve_data=None):
+def bift_analysis(nxs, parent_grp, name, sequence_index, sasm, guinier, radius_unit, curve_data=None, q_curve=None):
     """Pair distribution function by Bayesian indirect Fourier transformation, the equivalent of datgnom
 
     :param nxs: opened Nexus file object
@@ -289,6 +344,7 @@ def bift_analysis(nxs, parent_grp, name, sequence_index, sasm, guinier, radius_u
     :param guinier: Guinier fit (RG_RESULT)
     :param radius_unit: "nm" or "Å"
     :param curve_data: NXdata with the scattering curve, the BIFT fit is overlaid on top of it
+    :param q_curve: q of the curve in curve_data, where the fit is simulated (by default, the q of sasm)
     :return: BIFT statistics or None if the IFT failed
     """
     bift_grp = _new_process(nxs, parent_grp, name, sequence_index, "freesas.bift")
@@ -297,10 +353,11 @@ def bift_analysis(nxs, parent_grp, name, sequence_index, sasm, guinier, radius_u
     bift_data.attrs["title"] = "Pair distance distribution function p(r)"
 
     cfg_grp = nxs.new_class(bift_grp, "configuration", "NXcollection")
-    q_all = sasm[:, 0]
-    # Remove data with NaNs
-    mask = numpy.isfinite(sasm[:,1])
-    q, I, err = sasm[mask].T[:3]
+    if q_curve is None:
+        q_curve = sasm[:, 0]
+    cfg_grp["qmax"] = qmax = BIFT_QMAX if radius_unit == "nm" else 0.1 * BIFT_QMAX
+    cfg_grp["qmax"].attrs["unit"] = radius_unit + "⁻¹"
+    q, I, err = sasm[sasm[:, 0] <= qmax].T[:3]
     try:
         bo = BIFT(q, I, err)
         cfg_grp["Rg"] = guinier.Rg
@@ -363,7 +420,7 @@ def bift_analysis(nxs, parent_grp, name, sequence_index, sasm, guinier, radius_u
 
     if curve_data is not None:
         r = stats.radius
-        T = numpy.outer(q_all, r / pi)
+        T = numpy.outer(q_curve, r / pi)
         T = (4 * pi * (r[-1] - r[0]) / (len(r) - 1)) * numpy.sinc(T)
         bift_ds = curve_data.create_dataset("BIFT", data=T.dot(stats.density_avg).astype(numpy.float32))
         bift_ds.attrs["interpretation"] = "spectrum"
@@ -376,6 +433,7 @@ def saxs_analysis(nxs, parent_grp, sasm, radius_unit, sequence_index, curve_data
     """Perform the complete analysis: Guinier -> Kratky -> invariants -> BIFT.
 
     The sequence stops after the Guinier analysis if no Guinier region was found.
+    Points with a non finite q, I or sigma, or a null sigma, are left out of every step.
 
     :param nxs: opened Nexus file object
     :param parent_grp: group in which the NXprocess are created
@@ -394,11 +452,16 @@ def saxs_analysis(nxs, parent_grp, sasm, radius_unit, sequence_index, curve_data
         seq = sequence_index()
         return f"{seq if step is None else next(step)}_{base}", seq
 
-    guinier = guinier_analysis(nxs, parent_grp, *next_process("Guinier_analysis"), sasm, radius_unit)
+    # Every step works on the valid points only: a single NaN turns an invariant into NaN,
+    # and leading invalid bins can trap the Guinier search before the curve starts.
+    valid = valid_points(sasm)
+    curve = sasm[valid]
+    guinier = guinier_analysis(nxs, parent_grp, *next_process("Guinier_analysis"), curve, radius_unit, valid)
     if guinier is None:
         return AnalysisResult()
-    kratky_plot(nxs, parent_grp, *next_process("dimensionless_Kratky_plot"), sasm, guinier)
-    rti, volume = invariants(nxs, parent_grp, *next_process("invariants"), sasm, guinier)
+    kratky_plot(nxs, parent_grp, *next_process("dimensionless_Kratky_plot"), curve, guinier)
+    rti, volume = invariants(nxs, parent_grp, *next_process("invariants"), curve, guinier)
     stats = bift_analysis(nxs, parent_grp, *next_process("indirect_Fourier_transformation"),
-                          sasm, guinier, radius_unit, curve_data)
-    return AnalysisResult(guinier, rti, volume, stats)
+                          curve, guinier, radius_unit, curve_data, q_curve=sasm[:, 0])
+    # The caller gets the bounds of the Guinier region as indices into the curve it provided
+    return AnalysisResult(_remap_rg(guinier, valid), rti, volume, stats)

@@ -469,10 +469,11 @@
    },
    "entry_0000/02s-12s/4_invariants/result/volume": {
     "attrs": {
-     "formula": "Porod: V = 2*π²I₀²/(sum_q I(q)q² dq)",
+     "formula": "Porod: V = 2*π²I₀/(sum_q I(q)q² dq)",
+     "qmax·Rg": 8.0,
      "unit": "nm³"
     },
-    "value": 123.5105537435045
+    "value": 124.5642734778391
    },
    "entry_0000/02s-12s/4_invariants/sequence_index": {
     "attrs": {},
@@ -580,6 +581,12 @@
    "entry_0000/02s-12s/5_indirect_Fourier_transformation/configuration/npt": {
     "attrs": {},
     "value": 64
+   },
+   "entry_0000/02s-12s/5_indirect_Fourier_transformation/configuration/qmax": {
+    "attrs": {
+     "unit": "nm⁻¹"
+    },
+    "value": 5.0
    },
    "entry_0000/02s-12s/5_indirect_Fourier_transformation/logP": {
     "attrs": {},
@@ -1473,7 +1480,8 @@
    },
    "entry_0000/5_invariants/result/volume": {
     "attrs": {
-     "formula": "Porod: V = 2*π²I₀²/(sum_q I(q)q² dq)",
+     "formula": "Porod: V = 2*π²I₀/(sum_q I(q)q² dq)",
+     "qmax·Rg": 8.0,
      "unit": "nm³"
     },
     "value": 126.71369083668267
@@ -1584,6 +1592,12 @@
    "entry_0000/6_indirect_Fourier_transformation/configuration/npt": {
     "attrs": {},
     "value": 64
+   },
+   "entry_0000/6_indirect_Fourier_transformation/configuration/qmax": {
+    "attrs": {
+     "unit": "nm⁻¹"
+    },
+    "value": 5.0
    },
    "entry_0000/6_indirect_Fourier_transformation/logP": {
     "attrs": {},
